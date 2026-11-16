@@ -1,0 +1,5 @@
+---
+ikev2_domain: kelp.critchley.biz
+ikev2_username: john
+ikev2_acme_webroot: /var/www/cv.critchley.biz
+ikev2_uplink: ens5

@@ -1,0 +1,46 @@
+connections {
+    iphone {
+        version = 2
+        local_addrs = %any
+        proposals = aes256-sha256-modp2048,aes256-sha256-ecp256
+        send_cert = always
+        encap = yes
+        fragmentation = yes
+        mobike = yes
+        dpd_delay = 30s
+        pools = phone4, phone6
+        local {
+            auth = pubkey
+            id = {{ ikev2_domain }}
+            certs = /etc/letsencrypt/live/{{ ikev2_domain }}/fullchain.pem
+        }
+        remote {
+            auth = eap-mschapv2
+            eap_id = %any
+        }
+        children {
+            internet {
+                local_ts = 0.0.0.0/0, ::/0
+                remote_ts = dynamic
+                esp_proposals = aes256-sha256
+                dpd_action = clear
+                rekey_time = 1h
+            }
+        }
+    }
+}
+pools {
+    phone4 {
+        addrs = 10.78.78.2-10.78.78.20
+        dns = 1.1.1.1, 1.0.0.1
+    }
+    phone6 {
+        addrs = fd78:78:78::2-fd78:78:78::20
+    }
+}
+secrets {
+    eap-{{ ikev2_username }} {
+        id = {{ ikev2_username }}
+        secret = {{ (ikev2_saved_password.content | b64decode | trim) | to_json }}
+    }
+}

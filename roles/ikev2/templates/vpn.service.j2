@@ -1,0 +1,19 @@
+[Unit]
+Description=Native iPhone IKEv2 VPN
+Documentation=https://docs.strongswan.org/
+After=network-online.target kelp-ikev2-firewall.service
+Wants=network-online.target
+Requires=kelp-ikev2-firewall.service
+Conflicts=strongswan-starter.service
+
+[Service]
+Type=exec
+Environment=STRONGSWAN_CONF=/etc/kelp-ikev2/strongswan.conf
+ExecStart=/usr/lib/ipsec/charon
+ExecStartPost=/usr/local/sbin/kelp-ikev2-load
+ExecReload=/usr/local/sbin/kelp-ikev2-load
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

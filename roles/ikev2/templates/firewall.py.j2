@@ -1,0 +1,17 @@
+#!/usr/bin/python3
+"""Manage only VPN firewall rules. Documentation: notes infrastructure/kelp-iphone-vpn."""
+import argparse
+from pathlib import Path
+import subprocess
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('action', choices=('apply', 'remove'))
+args = parser.parse_args()
+existing = subprocess.run(['nft', 'list', 'table', 'inet', 'kelp_ikev2'], capture_output=True, text=True)
+if existing.returncode and 'No such file or directory' not in existing.stderr:
+    raise RuntimeError(existing.stderr)
+rules = 'delete table inet kelp_ikev2\n' if existing.returncode == 0 else ''
+if args.action == 'apply':
+    rules += Path('/etc/kelp-ikev2/firewall.nft').read_text()
+if rules:
+    subprocess.run(['nft', '--check', '-f', '-'], input=rules, text=True, check=True)
+    subprocess.run(['nft', '-f', '-'], input=rules, text=True, check=True)

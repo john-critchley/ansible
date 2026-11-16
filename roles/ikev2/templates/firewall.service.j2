@@ -1,0 +1,14 @@
+[Unit]
+Description=Isolated firewall rules for native iPhone VPN
+After=network-pre.target
+Before=kelp-ikev2.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/kelp-ikev2-firewall apply
+ExecReload=/usr/local/sbin/kelp-ikev2-firewall apply
+ExecStop=/usr/local/sbin/kelp-ikev2-firewall remove
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+---
+- name: Restart IKEv2
+  ansible.builtin.systemd:
+    name: kelp-ikev2.service
+    state: restarted
+    daemon_reload: true
+  when: not (ikev2_service_start.changed | default(false))
+
+- name: Reload IKEv2 firewall
+  ansible.builtin.systemd:
+    name: kelp-ikev2-firewall.service
+    state: reloaded
+    daemon_reload: true
+  when: not (ikev2_firewall_start.changed | default(false))

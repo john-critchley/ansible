@@ -1,0 +1,6 @@
+#!/bin/sh
+# Documentation: notes infrastructure/kelp-iphone-vpn
+set -eu
+if [ "${RENEWED_LINEAGE:-}" = "/etc/letsencrypt/live/{{ ikev2_domain }}" ] && systemctl is-active --quiet kelp-ikev2.service; then
+    systemctl reload kelp-ikev2.service
+fi

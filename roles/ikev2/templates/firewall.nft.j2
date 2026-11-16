@@ -1,0 +1,15 @@
+table inet kelp_ikev2 {
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+        ip saddr 10.78.78.0/24 oifname "{{ ikev2_uplink }}" counter accept
+        ip daddr 10.78.78.0/24 ct state established,related counter accept
+        ip daddr 10.78.78.0/24 counter drop
+        ip6 saddr fd78:78:78::/64 counter drop
+        ip6 daddr fd78:78:78::/64 counter drop
+    }
+    chain nat {
+        type nat hook postrouting priority srcnat; policy accept;
+        ip daddr 10.78.78.0/24 return
+        ip saddr 10.78.78.0/24 oifname "{{ ikev2_uplink }}" counter masquerade
+    }
+}

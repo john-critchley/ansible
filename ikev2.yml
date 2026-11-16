@@ -1,0 +1,31 @@
+---
+# Documentation: notes infrastructure/kelp-iphone-vpn
+- name: Configure native iPhone IKEv2 VPN
+  hosts: "{{ ikev2_target | default('kelp') }}"
+  become: true
+  gather_facts: false
+  roles:
+    - ikev2
+
+- name: Ensure AWS IKEv2 ingress without replacing other rules
+  hosts: localhost
+  gather_facts: false
+  tags: [never, firewall]
+  tasks:
+    - name: Allow UDP 500 and 4500 on the existing kelp security group
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ playbook_dir }}/files/ensure_ikev2_ingress.py"
+          - --region
+          - "{{ ikev2_aws_region | default('eu-central-1') }}"
+          - --group-id
+          - "{{ ikev2_aws_group_id | default('sg-09b115cb2f93edb4f') }}"
+          - --profile
+          - "{{ ikev2_aws_profile | default('provision') }}"
+          - --account-id
+          - '095171621201'
+          - "{{ '--check' if ansible_check_mode else '--apply' }}"
+      register: ikev2_ingress
+      changed_when: (ikev2_ingress.stdout | from_json).changed
+      check_mode: false

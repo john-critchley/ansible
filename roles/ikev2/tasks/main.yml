@@ -1,0 +1,226 @@
+---
+- name: Gather VPN host facts
+  ansible.builtin.setup:
+
+- name: Validate IKEv2 settings
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'Debian'
+      - ikev2_domain is match('^[a-zA-Z0-9.-]+$')
+      - ikev2_username is match('^[a-zA-Z0-9_.-]+$')
+      - ikev2_uplink is match('^[a-zA-Z0-9_.-]+$')
+
+- name: Install IKEv2, certificate and firewall tools
+  ansible.builtin.apt:
+    name:
+      - strongswan-charon
+      - strongswan-swanctl
+      - libcharon-extra-plugins
+      - libcharon-extauth-plugins
+      - libstrongswan-extra-plugins
+      - libstrongswan-standard-plugins
+      - certbot
+      - nftables
+    state: present
+    install_recommends: false
+
+- name: Disable the alternative ipsec.conf-based daemon
+  ansible.builtin.systemd:
+    name: strongswan-starter.service
+    enabled: false
+    state: stopped
+
+- name: Create protected VPN directories
+  ansible.builtin.file:
+    path: "/etc/kelp-ikev2/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  loop: ['', private, x509, x509ca, x509ocsp, x509aa, x509ac, x509crl, pubkey, rsa, ecdsa, pkcs8, pkcs12]
+
+- name: Check for existing VPN password
+  ansible.builtin.stat:
+    path: /etc/kelp-ikev2/password
+  register: ikev2_password_file
+  no_log: true
+
+- name: Generate a password only for a new installation
+  ansible.builtin.command: openssl rand -base64 24
+  register: ikev2_new_password
+  when: not ikev2_password_file.stat.exists
+  changed_when: true
+  no_log: true
+
+- name: Save the generated password
+  ansible.builtin.copy:
+    content: "{{ ikev2_new_password.stdout }}
+"
+    dest: /etc/kelp-ikev2/password
+    owner: root
+    group: root
+    mode: '0600'
+  when: not ikev2_password_file.stat.exists
+  no_log: true
+
+- name: Read the existing VPN password
+  ansible.builtin.slurp:
+    src: /etc/kelp-ikev2/password
+  register: ikev2_saved_password
+  no_log: true
+
+- name: Ensure the existing HTTP ACME webroot exists
+  ansible.builtin.stat:
+    path: "{{ ikev2_acme_webroot }}"
+  register: ikev2_webroot
+
+- name: Require a working HTTP ACME webroot
+  ansible.builtin.assert:
+    that: ikev2_webroot.stat.isdir | default(false)
+    fail_msg: Configure the existing HTTP ACME challenge webroot before this role.
+
+- name: Obtain an RSA certificate for manually configured iPhones
+  ansible.builtin.command:
+    argv:
+      - certbot
+      - certonly
+      - --non-interactive
+      - --agree-tos
+      - --register-unsafely-without-email
+      - --webroot
+      - -w
+      - "{{ ikev2_acme_webroot }}"
+      - -d
+      - "{{ ikev2_domain }}"
+      - --cert-name
+      - "{{ ikev2_domain }}"
+      - --key-type
+      - rsa
+      - --rsa-key-size
+      - '3072'
+      - --preferred-chain
+      - ISRG Root X1
+    creates: "/etc/letsencrypt/live/{{ ikev2_domain }}/fullchain.pem"
+
+- name: Verify the certificate uses RSA
+  ansible.builtin.command:
+    argv: [openssl, x509, -in, "/etc/letsencrypt/live/{{ ikev2_domain }}/cert.pem", -noout, -text]
+  register: ikev2_certificate
+  changed_when: false
+  failed_when: "'Public Key Algorithm: rsaEncryption' not in ikev2_certificate.stdout"
+
+- name: Link the protected server private key
+  ansible.builtin.file:
+    src: "/etc/letsencrypt/live/{{ ikev2_domain }}/privkey.pem"
+    dest: /etc/kelp-ikev2/private/server.pem
+    state: link
+  notify: Restart IKEv2
+
+- name: Install VPN configuration and helpers
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+    backup: true
+  loop:
+    - {src: strongswan.conf.j2, dest: /etc/kelp-ikev2/strongswan.conf, mode: '0600'}
+    - {src: swanctl.conf.j2, dest: /etc/kelp-ikev2/swanctl.conf, mode: '0600'}
+    - {src: load.py.j2, dest: /usr/local/sbin/kelp-ikev2-load, mode: '0750'}
+    - {src: vpn.service.j2, dest: /etc/systemd/system/kelp-ikev2.service, mode: '0644'}
+  no_log: true
+  notify: Restart IKEv2
+
+- name: Install isolated firewall rules and service
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+    backup: true
+  loop:
+    - {src: firewall.nft.j2, dest: /etc/kelp-ikev2/firewall.nft, mode: '0600'}
+    - {src: firewall.py.j2, dest: /usr/local/sbin/kelp-ikev2-firewall, mode: '0750'}
+    - {src: firewall.service.j2, dest: /etc/systemd/system/kelp-ikev2-firewall.service, mode: '0644'}
+  notify: Reload IKEv2 firewall
+
+- name: Persist IPv4 forwarding
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/90-kelp-ikev2.conf
+    content: "# Native iPhone VPN; notes infrastructure/kelp-iphone-vpn
+net.ipv4.ip_forward = 1
+"
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+
+- name: Read current forwarding state
+  ansible.builtin.command: sysctl -n net.ipv4.ip_forward
+  register: ikev2_forwarding
+  changed_when: false
+  check_mode: false
+
+- name: Enable forwarding when required
+  ansible.builtin.command: sysctl -w net.ipv4.ip_forward=1
+  when: ikev2_forwarding.stdout != '1'
+  changed_when: true
+
+- name: Create the certificate deploy-hook directory
+  ansible.builtin.file:
+    path: /etc/letsencrypt/renewal-hooks/deploy
+    state: directory
+    mode: '0755'
+
+- name: Reload VPN certificates after successful renewal
+  ansible.builtin.template:
+    src: renew-hook.j2
+    dest: /etc/letsencrypt/renewal-hooks/deploy/50-kelp-ikev2
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Enable certificate renewal timer
+  ansible.builtin.systemd:
+    name: certbot.timer
+    enabled: true
+    state: started
+
+- name: Enable dedicated firewall service
+  ansible.builtin.systemd:
+    name: kelp-ikev2-firewall.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  register: ikev2_firewall_start
+
+- name: Inspect services before switching from the trial
+  ansible.builtin.service_facts:
+
+- name: Stop the superseded runtime-only VPN daemon
+  ansible.builtin.systemd:
+    name: ikev2-trial.service
+    state: stopped
+  when: "'ikev2-trial.service' in ansible_facts.services and ansible_facts.services['ikev2-trial.service'].state == 'running'"
+
+- name: Enable the permanent VPN service
+  ansible.builtin.systemd:
+    name: kelp-ikev2.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  register: ikev2_service_start
+
+- name: Inspect the superseded trial firewall table
+  ansible.builtin.command: nft list table inet ikev2_trial
+  register: ikev2_old_firewall
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Remove only the superseded trial firewall table
+  ansible.builtin.command: nft delete table inet ikev2_trial
+  when: ikev2_old_firewall.rc == 0
+  changed_when: true

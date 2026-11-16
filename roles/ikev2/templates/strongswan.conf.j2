@@ -1,0 +1,11 @@
+charon {
+    install_routes = no
+    load_modular = no
+    load = random nonce aes sha2 sha1 md5 mgf1 hmac kdf gmp x509 revocation constraints pubkey pkcs1 pkcs8 pem openssl kernel-netlink socket-default vici eap-identity eap-mschapv2
+    send_vendor_id = no
+    syslog {
+        daemon {
+            default = 1
+        }
+    }
+}

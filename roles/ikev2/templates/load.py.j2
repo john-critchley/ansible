@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+"""Load VPN keys and chain. Documentation: notes infrastructure/kelp-iphone-vpn."""
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import time
+if "--help" in sys.argv:
+    print(__doc__)
+    raise SystemExit(0)
+root = Path('/etc/kelp-ikev2')
+chain = Path('/etc/letsencrypt/live/{{ ikev2_domain }}/chain.pem').read_text()
+certs = re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', chain, re.S)
+assert certs, 'empty server certificate chain'
+for old in (root / 'x509ca').glob('issuer-*.pem'):
+    old.unlink()
+for i, certificate in enumerate(certs):
+    (root / 'x509ca' / f'issuer-{i}.pem').write_text(certificate + '\n')
+for attempt in range(50):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.connect('/run/charon.vici')
+        break
+    except (ConnectionRefusedError, FileNotFoundError):
+        if attempt == 49:
+            raise
+        time.sleep(0.1)
+subprocess.run(['/usr/sbin/swanctl', '--load-all', '--clear', '--file', str(root / 'swanctl.conf')], check=True)
