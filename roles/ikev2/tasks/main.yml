@@ -54,8 +54,8 @@
 
 - name: Save the generated password
   ansible.builtin.copy:
-    content: "{{ ikev2_new_password.stdout }}
-"
+    content: |
+      {{ ikev2_new_password.stdout }}
     dest: /etc/kelp-ikev2/password
     owner: root
     group: root
@@ -149,9 +149,9 @@
 - name: Persist IPv4 forwarding
   ansible.builtin.copy:
     dest: /etc/sysctl.d/90-kelp-ikev2.conf
-    content: "# Native iPhone VPN; notes infrastructure/kelp-iphone-vpn
-net.ipv4.ip_forward = 1
-"
+    content: |
+      # Native iPhone VPN; notes infrastructure/kelp-iphone-vpn
+      net.ipv4.ip_forward = 1
     owner: root
     group: root
     mode: '0644'

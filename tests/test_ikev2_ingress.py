@@ -53,5 +53,13 @@ class IngressTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'wrong AWS account'):
             self.run_helper([], account='000000000000')
 
+class PersistenceTests(unittest.TestCase):
+    def test_forwarding_is_an_active_sysctl_line_after_yaml_parsing(self):
+        import yaml
+        tasks = yaml.safe_load((SCRIPT.parents[1] / 'roles/ikev2/tasks/main.yml').read_text())
+        task = next(t for t in tasks if t.get('name') == 'Persist IPv4 forwarding')
+        lines = task['ansible.builtin.copy']['content'].splitlines()
+        self.assertIn('net.ipv4.ip_forward = 1', lines)
+
 if __name__ == '__main__':
     unittest.main()
