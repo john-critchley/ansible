@@ -1,5 +1,5 @@
 ---
-# Set up Dovecot IMAP + LMTP mail server on gravlax.
+# Set up Dovecot IMAP + LMTP mail server (Dovecot 2.4+ config syntax).
 #
 # Users: john, envoy, hermes (virtual, passwd-file auth)
 # Delivery: WebDAV writes directly to Maildir as www-data; Dovecot serves as www-data
@@ -9,7 +9,7 @@
 # the same uid — no separate vmail user needed.
 #
 # Usage:
-#   ansible-playbook setup_mail.yml -e "target=gravlax" -e @secrets.yml
+#   ansible-playbook setup_mail.yml -e "target=bacon" -e @secrets.yml
 #
 # secrets.yml must contain plaintext passwords (hashed by playbook):
 #   mail_pw_john:   "plaintext"
@@ -79,140 +79,11 @@
       loop: "{{ mail_users }}"
       tags: [maildir]
 
-    # ── Dovecot configuration ─────────────────────────────────────────────────
-
-    - name: Dovecot main config
-      copy:
-        dest: /etc/dovecot/dovecot.conf
-        content: |
-          protocols = imap lmtp
-          listen = *
-          !include conf.d/*.conf
-          !include_try local.conf
-        owner: root
-        group: dovecot
-        mode: '0644'
-      notify: Restart Dovecot
-      tags: [config]
-
-    - name: Dovecot mail location
-      copy:
-        dest: /etc/dovecot/conf.d/10-mail.conf
-        content: |
-          mail_location = maildir:{{ mail_base_dir }}/%u
-          mail_uid = {{ mail_user }}
-          mail_gid = {{ mail_group }}
-          mail_privileged_group = {{ mail_group }}
-          first_valid_uid = 33
-
-          namespace inbox {
-            inbox = yes
-          }
-        owner: root
-        group: dovecot
-        mode: '0644'
-      notify: Restart Dovecot
-      tags: [config]
-
-    - name: Dovecot auth config
-      copy:
-        dest: /etc/dovecot/conf.d/10-auth.conf
-        content: |
-          disable_plaintext_auth = yes
-          auth_mechanisms = plain login
-          !include auth-passwdfile.conf.ext
-        owner: root
-        group: dovecot
-        mode: '0644'
-      notify: Restart Dovecot
-      tags: [config]
-
-    - name: Dovecot passwd-file auth backend
-      copy:
-        dest: /etc/dovecot/conf.d/auth-passwdfile.conf.ext
-        content: |
-          passdb {
-            driver = passwd-file
-            args = scheme=SHA512-CRYPT {{ dovecot_users_file }}
-          }
-          userdb {
-            driver = static
-            args = uid={{ mail_user }} gid={{ mail_group }} home={{ mail_base_dir }}/%u
-          }
-        owner: root
-        group: dovecot
-        mode: '0644'
-      notify: Restart Dovecot
-      tags: [config]
-
-    - name: Dovecot service listeners (IMAP + LMTP)
-      copy:
-        dest: /etc/dovecot/conf.d/10-master.conf
-        content: |
-          service imap-login {
-            inet_listener imap {
-              port = 0
-            }
-            inet_listener imaps {
-              port = 993
-              ssl = yes
-            }
-          }
-
-          service lmtp {
-            unix_listener lmtp {
-              path = /var/run/dovecot/lmtp
-              mode = 0660
-              user = {{ mail_user }}
-              group = {{ mail_group }}
-            }
-          }
-
-          service auth {
-            unix_listener auth-userdb {
-              mode = 0600
-              user = {{ mail_user }}
-            }
-          }
-        owner: root
-        group: dovecot
-        mode: '0644'
-      notify: Restart Dovecot
-      tags: [config]
-
-    - name: Dovecot TLS config
-      copy:
-        dest: /etc/dovecot/conf.d/10-ssl.conf
-        content: |
-          ssl = required
-          ssl_cert = </etc/letsencrypt/live/{{ mail_fqdn }}/fullchain.pem
-          ssl_key  = </etc/letsencrypt/live/{{ mail_fqdn }}/privkey.pem
-          ssl_min_protocol = TLSv1.2
-          ssl_cipher_list = ECDHE+AESGCM:DHE+AESGCM
-          ssl_prefer_server_ciphers = yes
-        owner: root
-        group: dovecot
-        mode: '0644'
-      notify: Restart Dovecot
-      tags: [config, certs]
-
-    # ── Virtual users ─────────────────────────────────────────────────────────
-
-    - name: Write Dovecot users file
-      copy:
-        dest: "{{ dovecot_users_file }}"
-        content: |
-          {% for u in mail_users %}
-          {{ u.name }}:{{ u.pw | password_hash('sha512') }}
-          {% endfor %}
-        owner: root
-        group: dovecot
-        mode: '0640'
-      no_log: true
-      notify: Restart Dovecot
-      tags: [users]
-
     # ── TLS certificate ───────────────────────────────────────────────────────
+    # Obtained before the Dovecot config tasks below: those tasks notify
+    # Restart Dovecot, and Dovecot's TLS config points at the cert files. If
+    # the cert doesn't exist yet when that handler fires, Dovecot fails to
+    # start. Issuing the cert first (fresh-host bootstrap case) avoids that.
 
     - name: Create ACME webroot directory
       file:
@@ -278,6 +149,148 @@
           systemctl reload dovecot
         mode: '0755'
       tags: [certs]
+
+    # ── Dovecot configuration ─────────────────────────────────────────────────
+    # Syntax targets Dovecot 2.4+ (Debian trixie, e.g. bacon). Dovecot 2.4
+    # introduced an incompatible config language vs. the 2.3 that gravlax
+    # (now decommissioned) ran on Debian bookworm -- see
+    # https://doc.dovecot.org/2.4.0/installation/upgrade/2.3-to-2.4.html.
+
+    - name: Dovecot main config
+      copy:
+        dest: /etc/dovecot/dovecot.conf
+        content: |
+          dovecot_config_version = 2.4.0
+          dovecot_storage_version = 2.4.0
+          protocols = imap lmtp
+          listen = *
+          !include conf.d/*.conf
+          !include_try local.conf
+        owner: root
+        group: dovecot
+        mode: '0644'
+      notify: Restart Dovecot
+      tags: [config]
+
+    - name: Dovecot mail location
+      copy:
+        dest: /etc/dovecot/conf.d/10-mail.conf
+        content: |
+          mail_driver = maildir
+          mail_path = {{ mail_base_dir }}/%{user}
+          mail_uid = {{ mail_user }}
+          mail_gid = {{ mail_group }}
+          mail_privileged_group = {{ mail_group }}
+          first_valid_uid = 33
+
+          namespace inbox {
+            inbox = yes
+          }
+        owner: root
+        group: dovecot
+        mode: '0644'
+      notify: Restart Dovecot
+      tags: [config]
+
+    - name: Dovecot auth config
+      copy:
+        dest: /etc/dovecot/conf.d/10-auth.conf
+        content: |
+          auth_allow_cleartext = no
+          auth_mechanisms = plain login
+          !include auth-passwdfile.conf.ext
+        owner: root
+        group: dovecot
+        mode: '0644'
+      notify: Restart Dovecot
+      tags: [config]
+
+    - name: Dovecot passwd-file auth backend
+      copy:
+        dest: /etc/dovecot/conf.d/auth-passwdfile.conf.ext
+        content: |
+          passdb passwd-file {
+            default_password_scheme = SHA512-CRYPT
+            passwd_file_path = {{ dovecot_users_file }}
+          }
+          userdb static {
+            fields {
+              uid = {{ mail_user }}
+              gid = {{ mail_group }}
+              home = {{ mail_base_dir }}/%{user}
+            }
+          }
+        owner: root
+        group: dovecot
+        mode: '0644'
+      notify: Restart Dovecot
+      tags: [config]
+
+    - name: Dovecot service listeners (IMAP + LMTP)
+      copy:
+        dest: /etc/dovecot/conf.d/10-master.conf
+        content: |
+          service imap-login {
+            inet_listener imap {
+              port = 0
+            }
+            inet_listener imaps {
+              port = 993
+              ssl = yes
+            }
+          }
+
+          service lmtp {
+            unix_listener lmtp {
+              path = /var/run/dovecot/lmtp
+              mode = 0660
+              user = {{ mail_user }}
+              group = {{ mail_group }}
+            }
+          }
+
+          service auth {
+            unix_listener auth-userdb {
+              mode = 0600
+              user = {{ mail_user }}
+            }
+          }
+        owner: root
+        group: dovecot
+        mode: '0644'
+      notify: Restart Dovecot
+      tags: [config]
+
+    - name: Dovecot TLS config
+      copy:
+        dest: /etc/dovecot/conf.d/10-ssl.conf
+        content: |
+          ssl = required
+          ssl_server_cert_file = /etc/letsencrypt/live/{{ mail_fqdn }}/fullchain.pem
+          ssl_server_key_file  = /etc/letsencrypt/live/{{ mail_fqdn }}/privkey.pem
+          ssl_min_protocol = TLSv1.2
+          ssl_cipher_list = ECDHE+AESGCM:DHE+AESGCM
+        owner: root
+        group: dovecot
+        mode: '0644'
+      notify: Restart Dovecot
+      tags: [config, certs]
+
+    # ── Virtual users ─────────────────────────────────────────────────────────
+
+    - name: Write Dovecot users file
+      copy:
+        dest: "{{ dovecot_users_file }}"
+        content: |
+          {% for u in mail_users %}
+          {{ u.name }}:{{ u.pw | password_hash('sha512') }}
+          {% endfor %}
+        owner: root
+        group: dovecot
+        mode: '0640'
+      no_log: true
+      notify: Restart Dovecot
+      tags: [users]
 
     # ── AWS security group ────────────────────────────────────────────────────
 
