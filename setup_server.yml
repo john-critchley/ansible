@@ -646,6 +646,52 @@
         - atrm
       tags: at
 
+    # ── no unattended-upgrades (John does not want unexpected package changes) ─
+    # setup_server.yml is the ongoing per-host playbook (re-run for ordinary
+    # config changes), unlike launch_instance.yml which only runs once at
+    # initial bootstrap. Without these tasks here too, a host could lose the
+    # policy on the next ad-hoc setup_server.yml run and it would go unnoticed.
+
+    - name: Remove unattended-upgrades
+      apt:
+        name: unattended-upgrades
+        state: absent
+        purge: yes
+      tags: no_unattended_upgrades
+
+    - name: Disable periodic unattended upgrades via apt config
+      copy:
+        dest: /etc/apt/apt.conf.d/20no-unattended-upgrades
+        mode: '0644'
+        content: |
+          APT::Periodic::Unattended-Upgrade "0";
+      tags: no_unattended_upgrades
+
+    - name: Disable and mask apt-daily-upgrade timer/service
+      systemd:
+        name: "{{ item }}"
+        enabled: no
+        state: stopped
+        masked: yes
+      loop:
+        - apt-daily-upgrade.timer
+        - apt-daily-upgrade.service
+      tags: no_unattended_upgrades
+
+    - name: Deploy /etc/rcs/no-unattended-upgrades boot guard
+      copy:
+        src: files/no-unattended-upgrades
+        dest: /etc/rcs/no-unattended-upgrades
+        mode: '0755'
+        owner: root
+        group: root
+      tags: [rcs, no_unattended_upgrades]
+
+    - name: Run no-unattended-upgrades guard now
+      command: /etc/rcs/no-unattended-upgrades start
+      changed_when: false
+      tags: no_unattended_upgrades
+
   handlers:
     - name: Restart microsocks
       systemd:
