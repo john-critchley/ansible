@@ -608,6 +608,23 @@
       tags: [mcp, ports]
 
     # ── patched at (with -e/--cmd support) ───────────────────────────────────
+    # The patched binary replaces the client only; it still needs the package's
+    # atd daemon, spool dirs and /etc/at.deny (which is what actually grants
+    # non-root users permission -- with neither at.allow nor at.deny present,
+    # the traditional at permission check denies everyone but root).
+
+    - name: Install at package (daemon, spool dirs, permission files)
+      apt:
+        name: at
+        state: present
+      tags: at
+
+    - name: Enable and start atd
+      systemd:
+        name: atd
+        enabled: yes
+        state: started
+      tags: at
 
     - name: Deploy patched at binary
       copy:
