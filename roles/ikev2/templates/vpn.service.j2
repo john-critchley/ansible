@@ -12,7 +12,7 @@ Environment=STRONGSWAN_CONF=/etc/kelp-ikev2/strongswan.conf
 ExecStart=/usr/lib/ipsec/charon
 ExecStartPost=/usr/local/sbin/kelp-ikev2-load
 ExecReload=/usr/local/sbin/kelp-ikev2-load
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]
