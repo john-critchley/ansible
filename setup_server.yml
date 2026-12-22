@@ -159,6 +159,7 @@
         name:
           - python3-gdbm
         state: present
+      when: inventory_hostname == 'bacon'
       tags: gdata
 
     - name: Install Python dependencies for gdata-server
@@ -171,17 +172,20 @@
         extra_args: --user --break-system-packages
         executable: pip3
       become: no
+      when: inventory_hostname == 'bacon'
       tags: [gdata, mcp]
 
     - name: Get john user info
       getent:
         database: passwd
         key: john
+      when: inventory_hostname == 'bacon'
       tags: [gdata, mcp]
 
     - name: Set john gid fact
       set_fact:
         john_gid: "{{ getent_passwd['john'][2] }}"
+      when: inventory_hostname == 'bacon'
       tags: [gdata, mcp]
 
     - name: Create gdata-server directory
@@ -191,6 +195,7 @@
         mode: '0755'
         owner: john
         group: "{{ john_gid }}"
+      when: inventory_hostname == 'bacon'
       tags: [gdata, mcp]
 
     - name: Sync gdata_server.py
@@ -201,6 +206,7 @@
         group: "{{ john_gid }}"
         mode: '0644'
       notify: Restart gdata-mcp-server
+      when: inventory_hostname == 'bacon'
       tags: gdata
 
     - name: Deploy gdata module
@@ -211,6 +217,7 @@
         group: "{{ john_gid }}"
         mode: '0644'
       notify: Restart gdata-mcp-server
+      when: inventory_hostname == 'bacon'
       tags: gdata
 
     - name: Deploy gdata-server config
@@ -224,6 +231,7 @@
           gdata_server_port: {{ notes_port }}
           gdata_server_host: 127.0.0.1
       notify: Restart gdata-mcp-server
+      when: inventory_hostname == 'bacon'
       tags: gdata
 
     - name: Copy notes database
@@ -234,6 +242,7 @@
         group: "{{ john_gid }}"
         mode: '0600'
         force: no
+      when: inventory_hostname == 'bacon'
       tags: gdata
 
     - name: Deploy gdata-server systemd unit
@@ -261,6 +270,7 @@
           [Install]
           WantedBy=multi-user.target
       notify: Restart gdata-mcp-server
+      when: inventory_hostname == 'bacon'
       tags: gdata
 
     - name: Disable gdata-server (gdata-mcp-server owns the GDBM file exclusively)
@@ -269,6 +279,7 @@
         enabled: no
         state: stopped
         daemon_reload: yes
+      when: inventory_hostname == 'bacon'
       tags: gdata
 
     # ── gdata MCP server ──────────────────────────────────────────────────────
@@ -281,6 +292,7 @@
         group: "{{ john_gid }}"
         mode: '0644'
       notify: Restart gdata-mcp-server
+      when: inventory_hostname == 'bacon'
       tags: mcp
 
     - name: Sync gdata_oauth.py
@@ -291,6 +303,7 @@
         group: "{{ john_gid }}"
         mode: '0644'
       notify: Restart gdata-mcp-server
+      when: inventory_hostname == 'bacon'
       tags: mcp
 
     - name: Sync notes_web.py
@@ -301,6 +314,7 @@
         group: "{{ john_gid }}"
         mode: '0644'
       notify: Restart gdata-mcp-server
+      when: inventory_hostname == 'bacon'
       tags: mcp
 
     - name: Deploy OAuth env file
@@ -316,6 +330,7 @@
           OAUTH_ISSUER={{ oauth_issuer }}
           OAUTH_TOKEN_FILE=/home/john/.oauth_tokens.json
       notify: Restart gdata-mcp-server
+      when: inventory_hostname == 'bacon'
       tags: mcp
 
     - name: Create OAuth token store with bearer token
@@ -332,6 +347,7 @@
               "{{ mcp_bearer_token }}": { "exp": {{ (ansible_date_time.epoch | int) + 31536000 }} }
             }
           }
+      when: inventory_hostname == 'bacon'
       tags: mcp
 
     - name: Deploy gdata-mcp-server systemd unit
@@ -362,6 +378,7 @@
           [Install]
           WantedBy=multi-user.target
       notify: Restart gdata-mcp-server
+      when: inventory_hostname == 'bacon'
       tags: mcp
 
     - name: Enable and start gdata-mcp-server
@@ -370,6 +387,7 @@
         enabled: yes
         state: started
         daemon_reload: yes
+      when: inventory_hostname == 'bacon'
       tags: mcp
 
     # ── Apache web server ────────────────────────────────────────────────────
@@ -594,6 +612,7 @@
         --region {{ region }}
       delegate_to: localhost
       become: no
+      when: inventory_hostname == 'bacon'
       tags: [gdata, ports]
 
     - name: Open notes MCP stunnel port to controller IP only
@@ -605,6 +624,7 @@
         --region {{ region }}
       delegate_to: localhost
       become: no
+      when: inventory_hostname == 'bacon'
       tags: [mcp, ports]
 
     # ── patched at (with -e/--cmd support) ───────────────────────────────────
