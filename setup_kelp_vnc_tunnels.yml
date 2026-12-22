@@ -1,0 +1,187 @@
+---
+# Codifies two hand-built stunnel VNC tunnels on kelp that were previously
+# unmanaged by ansible: direct TLS access to pomelo's VNC server, and
+# TLS-via-Dante-BIND access to radagast's VNC server.
+#
+# Both reuse the shared stunnel server cert/key deployed by setup_server.yml
+# (tag stunnel) — run that first on a fresh host.
+#
+# Documentation: notes infrastructure/kelp-dante-socks5, ssl/radagast
+#
+# Usage:
+#   ansible-playbook setup_kelp_vnc_tunnels.yml
+#
+# Tags:
+#   vnc           — pomelo VNC tunnel (stunnel-vnc.service)
+#   radagast-vnc  — radagast VNC tunnel via Dante BIND (stunnel-radagast-vnc.service)
+
+- name: Set up kelp VNC stunnel tunnels
+  hosts: "{{ target | default('kelp') }}"
+  become: yes
+  gather_facts: false
+
+  tasks:
+
+    # ── pomelo VNC tunnel (direct) ───────────────────────────────────────────
+
+    - name: Deploy pomelo VNC stunnel config
+      copy:
+        dest: /home/john/py/ssl/stunnel-server.conf
+        owner: john
+        mode: '0644'
+        content: |
+          ; stunnel server config — runs on kelp.critchley.biz
+          ; Listens on 15900/15901, forwards to local VNC on 5900/5901
+          ; Reuses the shared John Critchley CA/cert pair used by the main
+          ; /etc/stunnel/stunnel.conf services (socks5h, notes, etc.)
+
+          foreground = yes
+
+          cert = /etc/stunnel/server.pem
+          key  = /etc/stunnel/server.key
+
+          ; Require and verify client certificate (signed by our shared CA)
+          verify = 2
+          CAfile = /etc/stunnel/server.pem
+
+          [vnc-5900]
+          accept  = 15900
+          connect = localhost:5900
+
+          ; Probe the accepted viewer-side TCP socket after 60 idle seconds.
+          ; Retry every 20 seconds; fail after 3 unanswered probes (~2 minutes).
+          ; In server mode l is the remote viewer, r is the localhost backend.
+          ; Pending activation: do not reload/restart until requested.
+          socket = l:SO_KEEPALIVE=1
+          socket = l:TCP_KEEPIDLE=60
+          socket = l:TCP_KEEPINTVL=20
+          socket = l:TCP_KEEPCNT=3
+
+          [vnc-5901]
+          accept  = 15901
+          connect = localhost:5901
+
+          [vnc-5907]
+          accept  = 15907
+          connect = localhost:5907
+
+          ; Disabled 2026-11-08: johncritchley.key was truncated to 1 byte,
+          ; which crashed the whole stunnel-vnc process. Re-enable once a
+          ; valid key is in place.
+          ; [vnc-5902]
+          ; ; johncritchley cert — CN/SAN acceptable to OpenSSL 4.x checkHost
+          ; cert    = /etc/stunnel/johncritchley.pem
+          ; key     = /etc/stunnel/johncritchley.key
+          ; accept  = 15902
+          ; connect = localhost:5901
+      notify: Restart stunnel-vnc
+      tags: vnc
+
+    - name: Deploy stunnel-vnc systemd unit
+      copy:
+        dest: /etc/systemd/system/stunnel-vnc.service
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=stunnel TLS tunnel (VNC server)
+          After=network.target
+          Before=lightdm.service
+
+          [Service]
+          Type=simple
+          ExecStart=/usr/bin/stunnel /home/john/py/ssl/stunnel-server.conf
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart stunnel-vnc
+      tags: vnc
+
+    - name: Enable and start stunnel-vnc
+      systemd:
+        name: stunnel-vnc
+        enabled: yes
+        state: started
+        daemon_reload: yes
+      tags: vnc
+
+    # ── radagast VNC tunnel (via Dante BIND) ─────────────────────────────────
+
+    - name: Create /etc/stunnel/radagast directory
+      file:
+        path: /etc/stunnel/radagast
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      tags: radagast-vnc
+
+    - name: Deploy radagast VNC stunnel config
+      copy:
+        dest: /etc/stunnel/radagast/vnc-server.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          # Documentation: notes ssl/radagast
+          foreground = yes
+          pid =
+          cert = /etc/stunnel/server.pem
+          key = /etc/stunnel/server.key
+          CAfile = /etc/stunnel/server.pem
+          verify = 2
+          sslVersionMin = TLSv1.2
+
+          [radagast-vnc]
+          accept = 0.0.0.0:15905
+          connect = 127.0.0.1:5905
+          socket = l:SO_KEEPALIVE=1
+          socket = l:TCP_KEEPIDLE=60
+          socket = l:TCP_KEEPINTVL=20
+          socket = l:TCP_KEEPCNT=3
+      notify: Restart stunnel-radagast-vnc
+      tags: radagast-vnc
+
+    - name: Deploy stunnel-radagast-vnc systemd unit
+      copy:
+        dest: /etc/systemd/system/stunnel-radagast-vnc.service
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Mutually authenticated VNC access to Radagast through Dante BIND
+          After=network-online.target dante-sockd.service
+          Wants=network-online.target
+
+          [Service]
+          Type=simple
+          ExecStart=/usr/bin/stunnel /etc/stunnel/radagast/vnc-server.conf
+          Restart=always
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart stunnel-radagast-vnc
+      tags: radagast-vnc
+
+    - name: Enable and start stunnel-radagast-vnc
+      systemd:
+        name: stunnel-radagast-vnc
+        enabled: yes
+        state: started
+        daemon_reload: yes
+      tags: radagast-vnc
+
+  handlers:
+    - name: Restart stunnel-vnc
+      systemd:
+        name: stunnel-vnc
+        state: restarted
+
+    - name: Restart stunnel-radagast-vnc
+      systemd:
+        name: stunnel-radagast-vnc
+        state: restarted
