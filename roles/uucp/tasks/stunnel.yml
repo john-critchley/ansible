@@ -1,0 +1,32 @@
+---
+- name: Require an existing stunnel configuration
+  ansible.builtin.stat:
+    path: "{{ uucp_stunnel_conf }}"
+  register: uucp_stunnel_stat
+
+- name: Fail when stunnel is not already set up
+  ansible.builtin.assert:
+    that: uucp_stunnel_stat.stat.exists
+    fail_msg: >-
+      {{ uucp_stunnel_conf }} does not exist. UUCP shares the existing stunnel
+      instance and its CA; set stunnel up on this host first.
+
+- name: Back up stunnel configuration before first change
+  ansible.builtin.copy:
+    src: "{{ uucp_stunnel_conf }}"
+    dest: "{{ uucp_stunnel_conf }}.pre-uucp"
+    remote_src: true
+    force: false
+    owner: root
+    group: root
+    mode: '0640'
+
+- name: Manage the UUCP section of stunnel.conf
+  ansible.builtin.blockinfile:
+    path: "{{ uucp_stunnel_conf }}"
+    marker: "; {mark} ANSIBLE MANAGED BLOCK uucp"
+    block: "{{ lookup('template', 'stunnel-uucp.j2') }}"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload stunnel

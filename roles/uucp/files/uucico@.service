@@ -1,0 +1,20 @@
+[Unit]
+Description=Taylor UUCP inbound session (%i)
+Documentation=note:uucp/setup-status
+
+[Service]
+Type=oneshot
+# Keep the MTA's background delivery alive after uuxqt exits; without this
+# systemd kills it and mail waits for the next queue run (2026-12-23).
+KillMode=process
+User=uucp
+Group=uucp
+# No -p: uucico takes the accepted connection on stdin and prompts for
+# login/password against /etc/uucp/passwd. This is the classic inetd mode.
+ExecStart=/usr/local/sbin/uucico -l -D -q
+# Execute received jobs before systemd tears down this connection cgroup.
+ExecStartPost=/usr/local/sbin/uuxqt
+TimeoutStartSec=10min
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal

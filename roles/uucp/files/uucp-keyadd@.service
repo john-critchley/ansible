@@ -1,0 +1,25 @@
+[Unit]
+Description=UUCP key-add daemon for %i
+Documentation=note:uucp/key-distribution
+After=systemd-tmpfiles-setup.service
+ConditionPathIsDirectory=/run/uucp-keyadd
+
+[Service]
+Type=simple
+# Group intentionally unset: systemd defaults to the user's own primary
+# group from the passwd entry. Do NOT set Group=%i -- on hosts where a
+# user's primary group name differs from their username (confirmed on
+# both kelp and gravlax: uid 1000 is "john", but its primary group is
+# named "admin", not "john"), Group=%i fails to resolve and the service
+# crash-loops with status=216/GROUP. Letting systemd default is correct
+# everywhere, not just a workaround for this one case.
+User=%i
+# %i passed explicitly so the daemon knows its own identity from the
+# instance name, not from getpwuid(os.getuid()) -- which is unreliable on
+# a shared uid (see uucp-keyadd-daemon's own comment on this).
+ExecStart=/usr/local/libexec/uucp-keyadd-daemon %i
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

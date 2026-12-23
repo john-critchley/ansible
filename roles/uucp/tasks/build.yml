@@ -1,0 +1,65 @@
+---
+- name: Install build dependencies
+  ansible.builtin.apt:
+    name: [build-essential, curl, acl]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Check installed Taylor UUCP version
+  ansible.builtin.command: "{{ uucp_prefix }}/sbin/uucico --version"
+  register: uucp_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Build and install Taylor UUCP from source
+  when: uucp_version not in (uucp_installed.stdout | default(''))
+  block:
+
+    - name: Create build directory
+      ansible.builtin.file:
+        path: "{{ uucp_build_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Fetch Taylor UUCP source
+      ansible.builtin.get_url:
+        url: "{{ uucp_src_url }}"
+        dest: "{{ uucp_build_dir }}/uucp-{{ uucp_version }}.tar.gz"
+        checksum: "sha256:{{ uucp_src_sha256 }}"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Unpack Taylor UUCP source
+      ansible.builtin.unarchive:
+        src: "{{ uucp_build_dir }}/uucp-{{ uucp_version }}.tar.gz"
+        dest: "{{ uucp_build_dir }}"
+        remote_src: true
+        creates: "{{ uucp_build_dir }}/uucp-{{ uucp_version }}/configure"
+
+    # This configure predates autoconf 2.50, so CFLAGS must come from the
+    # environment. Passing it as an argument is read as a host type.
+    - name: Configure Taylor UUCP
+      ansible.builtin.command:
+        cmd: >-
+          ./configure --prefix={{ uucp_prefix }}
+          --with-newconfigdir={{ uucp_configdir }}
+          --with-user=uucp
+        chdir: "{{ uucp_build_dir }}/uucp-{{ uucp_version }}"
+        creates: "{{ uucp_build_dir }}/uucp-{{ uucp_version }}/Makefile"
+      environment:
+        CFLAGS: "{{ uucp_cflags }}"
+
+    - name: Compile Taylor UUCP
+      community.general.make:
+        chdir: "{{ uucp_build_dir }}/uucp-{{ uucp_version }}"
+        jobs: "{{ ansible_processor_vcpus | default(2) }}"
+
+    - name: Install Taylor UUCP
+      community.general.make:
+        chdir: "{{ uucp_build_dir }}/uucp-{{ uucp_version }}"
+        target: install

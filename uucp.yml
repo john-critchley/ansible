@@ -1,0 +1,90 @@
+---
+# Taylor UUCP over stunnel-terminated TLS.
+#
+#   ansible-playbook uucp.yml -e @secrets.yml
+#   ansible-playbook uucp.yml -e @secrets.yml -e target=kelp
+#   ansible-playbook uucp.yml -e @secrets.yml --tags firewall
+#
+# secrets.yml supplies uucp_pw_<caller>_to_<callee> for every link.
+# Topology lives in uucp_topology.yml.
+
+- name: Assemble the UUCP node list
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files: [uucp_topology.yml]
+  tags: always
+  tasks:
+    # pomelo is the workstation and is deliberately not in hosts.ini, because
+    # several playbooks target "all". Adding it here scopes it to this play.
+    - name: Register UUCP nodes
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: uucp_nodes
+        ansible_connection: "{{ 'local' if item == 'pomelo' else omit }}"
+      loop: "{{ uucp_topology.keys() | list }}"
+      changed_when: false
+
+- name: Configure UUCP over TLS
+  hosts: "{{ target | default('uucp_nodes') }}"
+  become: true
+  vars_files: [uucp_topology.yml]
+  roles:
+    - role: uucp
+      uucp_callable: "{{ uucp_topology[inventory_hostname].callable | default(false) }}"
+      uucp_peers: "{{ uucp_topology[inventory_hostname].peers }}"
+      uucp_client_cert: "{{ uucp_topology[inventory_hostname].client_cert | default('') }}"
+      uucp_client_key: "{{ uucp_topology[inventory_hostname].client_key | default('') }}"
+      uucp_client_cafile: "{{ uucp_topology[inventory_hostname].client_cafile | default('') }}"
+      uucp_extra_sys_raw: "{{ uucp_topology[inventory_hostname].uucp_extra_sys_raw | default('') }}"
+      uucp_extra_port_raw: "{{ uucp_topology[inventory_hostname].uucp_extra_port_raw | default('') }}"
+      uucp_extra_call_peers: "{{ uucp_topology[inventory_hostname].uucp_extra_call_peers | default([]) }}"
+
+- name: Open the UUCP port to peers on EC2 hosts
+  # Mutates AWS security groups, so it is tagged "never": it runs only when
+  # asked for explicitly with --tags firewall.
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files: [uucp_topology.yml]
+  tags: [firewall, never]
+  tasks:
+    # Gating on source IP buys nothing here: every peer authenticates with a
+    # client cert signed by the shared CA (stunnel verify = 2), so the
+    # ingress rule is left open to any address and the cert check is the
+    # actual gate. A per-peer /32 only goes stale the next time that peer's
+    # IP changes (as pomelo's home IP already has once).
+    - name: Build the ingress rule list
+      ansible.builtin.set_fact:
+        uucp_fw_rules: >-
+          {%- set rules = [] -%}
+          {%- for host, cfg in uucp_topology.items() if cfg.callable | default(false) -%}
+          {%-   for peer in cfg.peers -%}
+          {%-     set _ = rules.append({
+                    'host': host,
+                    'peer': peer,
+                    'region': cfg.region,
+                    'cidr': 'any'
+                  }) -%}
+          {%-   endfor -%}
+          {%- endfor -%}
+          {{ rules }}
+
+    - name: Show what will be opened
+      ansible.builtin.debug:
+        msg: "{{ item.host }} ({{ item.region }}) <- {{ item.peer }} {{ item.cidr }}"
+      loop: "{{ uucp_fw_rules }}"
+      loop_control: {label: "{{ item.host }}<-{{ item.peer }}"}
+
+    - name: Open TCP {{ uucp_tls_port }} in each security group
+      ansible.builtin.command:
+        cmd: >-
+          {{ lookup('env', 'HOME') }}/aws/aws_open_port.py
+          {{ item.host }} {{ uucp_tls_port }} {{ item.cidr }}
+          --region {{ item.region }}
+      loop: "{{ uucp_fw_rules }}"
+      loop_control: {label: "{{ item.host }}<-{{ item.peer }}"}
+      register: uucp_fw
+      changed_when: "'Opened TCP' in uucp_fw.stdout"
+      vars:
+        uucp_tls_port: 10540

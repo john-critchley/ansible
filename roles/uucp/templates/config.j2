@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# Taylor UUCP — {{ uucp_nodename }}
+# Transport is TLS: stunnel terminates, uucico speaks cleartext on loopback only.
+nodename {{ uucp_nodename }}
+spool {{ uucp_spool }}
+pubdir {{ uucp_pubdir }}
+logfile {{ uucp_spool }}/Log
+statfile {{ uucp_spool }}/Stats
+debugfile {{ uucp_spool }}/Debug
+passwdfile {{ uucp_configdir }}/passwd
+callfile {{ uucp_configdir }}/call

@@ -1,0 +1,41 @@
+; UUCP over TLS. Inherits verify = 2 and the CAfile from the global section
+; unless overridden below, so only peers holding a certificate signed by our
+; CA reach uucico at all.
+; Loopback port per destination host:
+{% for host, p in uucp_peer_ports | dictsort %}
+;   {{ '%-8s' | format(host) }} {{ p }}
+{% endfor %}
+{% if uucp_callable %}
+
+; Server end: accepts TLS from peers, forwards to the socket-activated
+; uucico on 127.0.0.1:{{ uucp_local_port }}.
+[uucp]
+accept  = {{ uucp_tls_port }}
+connect = 127.0.0.1:{{ uucp_local_port }}
+{% else %}
+
+; No server section: this host cannot be called
+; ({{ uucp_topology[uucp_nodename].note | default('not reachable') }}).
+; uucico.socket is installed but left disabled.
+{% endif %}
+{% for raw_peer in uucp_peers %}
+{% set peer = raw_peer.name if raw_peer is mapping else raw_peer %}
+{% set base = uucp_topology.get(peer, {}) %}
+{% set override = raw_peer if raw_peer is mapping else {} %}
+{% set peer_callable = override.callable if 'callable' in override else (base.callable | default(false)) %}
+{% if peer_callable %}
+
+; Client end: uucico connects to {{ uucp_peer_ports[peer] }}, stunnel forwards to {{ peer }}.
+[uucp-{{ peer }}]
+client = yes
+accept = 127.0.0.1:{{ uucp_peer_ports[peer] }}
+connect = {{ base.fqdn | default(peer) }}:{{ uucp_tls_port }}
+{% if uucp_client_cafile %}
+CAfile = {{ uucp_client_cafile }}
+cert = {{ uucp_client_cert }}
+key = {{ uucp_client_key }}
+verify = 2
+{% endif %}
+checkHost = {{ uucp_stunnel_checkhost }}
+{% endif %}
+{% endfor %}

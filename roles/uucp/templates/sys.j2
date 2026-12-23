@@ -1,0 +1,63 @@
+# {{ ansible_managed }}
+# Defaults for all systems
+chat-timeout 30
+protocol-parameter g timeout 20
+protocol-parameter g retries 10
+time any
+# Gated purely by filesystem permissions on the uucp user, not path prefix.
+local-send /
+local-receive /
+remote-send /
+remote-receive /
+# Postfix installs rmail in /usr/sbin. /usr/local/lib/jex holds job-dispatch.
+command-path /usr/sbin /usr/bin /bin /usr/local/bin /usr/local/lib/jex
+# uucp/key-distribution: gated by ssh-keygen -Y verify inside uucp-keyadd
+# itself, not by this allow-list being narrow. See uucp-keyadd-daemon.
+# job-dispatch is jex's UUCP entry point -- see Notes jex/deployment.
+commands rmail uucp-keyadd job-dispatch
+
+# Self-entry for the local node. Taylor UUCP's permission checks for a job
+# whose destination is the local nodename need their own "system" stanza --
+# the Defaults block above is not applied to a system name with no stanza
+# of its own. Confirmed empirically 2026-11-01 on pomelo: without this,
+# uuxqt logs "ERROR: Not permitted to execute uucp-keyadd" even though
+# commands is set in Defaults. No port/call/chat needed; this never
+# involves the network.
+#
+# Taylor UUCP does not apply the Defaults commands/command-path to ANY
+# system that has its own explicit stanza (confirmed empirically 2026-11-29,
+# Notes jex/deployment) -- every stanza below repeats both explicitly rather
+# than relying on Defaults.
+system {{ uucp_nodename }}
+commands rmail uucp-keyadd job-dispatch
+{% for raw_peer in uucp_peers %}
+{% set peer = raw_peer.name if raw_peer is mapping else raw_peer %}
+{% set base = uucp_topology.get(peer, {}) %}
+{% set override = raw_peer if raw_peer is mapping else {} %}
+{% set peer_callable = override.callable if 'callable' in override else (base.callable | default(false)) %}
+{% set peer_note = override.note | default(base.note | default('not reachable')) %}
+
+system {{ peer }}
+command-path /usr/sbin /usr/bin /bin /usr/local/bin /usr/local/lib/jex
+commands rmail uucp-keyadd job-dispatch
+{% if peer_callable %}
+# Outbound: we authenticate to {{ peer }} as U{{ uucp_nodename }}.
+# The secret lives in {{ uucp_configdir }}/call, not here, so this file can
+# stay world-readable.
+call-login *
+call-password *
+port to-{{ peer }}
+address 127.0.0.1
+chat {{ override.chat | default('ogin: \\L word: \\P') }}
+{% else %}
+# {{ peer }} cannot be called ({{ peer_note }}),
+# so there is no call-out configuration. Work queued here for {{ peer }} is
+# collected when {{ peer }} calls us.
+{% endif %}
+# Inbound: {{ peer }} authenticates to us as U{{ peer }}; password in {{ uucp_configdir }}/passwd
+called-login U{{ peer }}
+{% endfor %}
+{% if uucp_extra_sys_raw is defined and uucp_extra_sys_raw %}
+
+{{ uucp_extra_sys_raw }}
+{% endif %}

@@ -1,0 +1,269 @@
+---
+- name: Build and install Taylor UUCP
+  ansible.builtin.include_tasks: build.yml
+  tags: [uucp, build]
+
+- name: Create UUCP spool directory
+  ansible.builtin.file:
+    path: "{{ uucp_spool }}"
+    state: directory
+    owner: uucp
+    group: uucp
+    mode: '0700'
+  tags: [uucp, config]
+
+# The lock directory is compiled into the binary (policy.h) and cannot be set
+# from the config file, so it has to exist at the built-in path.
+- name: Create UUCP lock directory
+  ansible.builtin.file:
+    path: "{{ uucp_lockdir }}"
+    state: directory
+    owner: uucp
+    group: uucp
+    mode: '0700'
+  tags: [uucp, config]
+
+# 1777 is required, not just conventional. Taylor UUCP checks the destination's
+# accessibility as the *requesting* user rather than as uucp, so a 0700 public
+# directory fails every inbound transfer with "not permitted to receive", even
+# though uucp itself can write there. Sticky bit stops users deleting each
+# other's files.
+- name: Create UUCP public directory
+  ansible.builtin.file:
+    path: "{{ uucp_pubdir }}"
+    state: directory
+    owner: uucp
+    group: uucp
+    mode: '1777'
+  tags: [uucp, config]
+
+- name: Create UUCP config directory
+  ansible.builtin.file:
+    path: "{{ uucp_configdir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [uucp, config]
+
+- name: Install UUCP configuration
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ uucp_configdir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [config, port, sys]
+  tags: [uucp, config]
+
+- name: Install UUCP credentials
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ uucp_configdir }}/{{ item }}"
+    owner: uucp
+    group: uucp
+    mode: '0600'
+  loop: [call, passwd]
+  no_log: true
+  tags: [uucp, config]
+
+- name: Install uucico systemd units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - uucico.socket
+    - uucico@.service
+  notify: Restart uucico socket
+  tags: [uucp, service]
+
+- name: Enable the inbound socket on callable hosts
+  ansible.builtin.systemd_service:
+    name: uucico.socket
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: uucp_callable
+  tags: [uucp, service]
+
+# Hosts that cannot be called keep the units installed but inert, so enabling
+# inbound later is one command rather than a config change.
+- name: Keep the inbound socket disabled on hosts that cannot be called
+  ansible.builtin.systemd_service:
+    name: uucico.socket
+    enabled: false
+    state: stopped
+    daemon_reload: true
+  when: not uucp_callable
+  tags: [uucp, service]
+
+# jex installs /etc/cron.d/jex-uucp-poll, which is inert without a cron daemon.
+- name: Install cron for scheduled UUCP polls
+  ansible.builtin.apt:
+    name: cron
+    state: present
+  tags: [uucp, service]
+
+- name: Set the Exim queue run interval
+  ansible.builtin.lineinfile:
+    path: /etc/default/exim4
+    regexp: '^EXIMSERVICE='
+    line: "EXIMSERVICE='-bdf -q{{ uucp_topology[uucp_nodename].exim_queue_interval }}'"
+  when: uucp_topology[uucp_nodename].exim_queue_interval is defined
+  notify: Restart exim4
+  tags: [uucp, service]
+
+- name: Configure stunnel
+  ansible.builtin.include_tasks: stunnel.yml
+  tags: [uucp, stunnel]
+
+# uucp/key-distribution: delivers signed SSH public keys to a target
+# account's authorized_keys over the mesh above. See roles/uucp/README.md
+# and the uucp/key-distribution note for the design and the safety
+# discipline (decoy-target test before pointing any new instance at a
+# real account -- done by hand per instance, not automated here).
+#
+# /usr/local/libexec is not guaranteed to exist (confirmed absent on
+# gravlax, present on pomelo and kelp) -- create it explicitly rather than
+# relying on it already being there.
+- name: Create /usr/local/libexec
+  ansible.builtin.file:
+    path: /usr/local/libexec
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [uucp, keyadd]
+
+- name: Install uucp-keyadd daemon and wrapper
+  ansible.builtin.copy:
+    src: "{{ item.name }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - { name: uucp-keyadd-daemon, dest: /usr/local/libexec/uucp-keyadd-daemon }
+    - { name: uucp-keyadd, dest: /usr/local/libexec/uucp-keyadd }
+  tags: [uucp, keyadd]
+
+# command-path (Defaults, above) does not include /usr/local/libexec, so
+# uuxqt cannot find uucp-keyadd there directly. Symlinking into
+# /usr/local/bin, which is already on the path, avoids editing command-path
+# (a global directive whose ordering sensitivity is not worth disturbing).
+- name: Symlink uucp-keyadd onto UUCP's command-path
+  ansible.builtin.file:
+    src: /usr/local/libexec/uucp-keyadd
+    dest: /usr/local/bin/uucp-keyadd
+    state: link
+    force: true
+  tags: [uucp, keyadd]
+
+- name: Create /etc/uucp-keyadd directory
+  ansible.builtin.file:
+    path: /etc/uucp-keyadd
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [uucp, keyadd]
+
+- name: Install allowed_signers
+  ansible.builtin.template:
+    src: uucp-keyadd-allowed-signers.j2
+    dest: /etc/uucp-keyadd/allowed_signers
+    owner: root
+    group: root
+    mode: '0644'
+  tags: [uucp, keyadd]
+
+# /run is tmpfs and root-owned; the per-user daemon instances cannot create
+# their own socket directory there, so it is provisioned once here instead.
+- name: Provision /run/uucp-keyadd via tmpfiles.d
+  ansible.builtin.copy:
+    content: "d /run/uucp-keyadd 1777 root root -\n"
+    dest: /etc/tmpfiles.d/uucp-keyadd.conf
+    owner: root
+    group: root
+    mode: '0644'
+  register: uucp_keyadd_tmpfiles
+  tags: [uucp, keyadd]
+
+- name: Apply tmpfiles.d immediately
+  ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/uucp-keyadd.conf
+  when: uucp_keyadd_tmpfiles.changed
+  changed_when: false
+  tags: [uucp, keyadd]
+
+- name: Install uucp-keyadd@.service template unit
+  ansible.builtin.copy:
+    src: uucp-keyadd@.service
+    dest: /etc/systemd/system/uucp-keyadd@.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: uucp_keyadd_unit
+  tags: [uucp, keyadd]
+
+- name: Reload systemd if the unit changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: uucp_keyadd_unit.changed
+  tags: [uucp, keyadd]
+
+# Deliberately NOT enabled/started here. A fresh instance must be proven
+# against a decoy target (systemd drop-in override, done by hand) before
+# it is ever pointed at a real account's authorized_keys. See
+# uucp/key-distribution for the exact per-host procedure.
+- name: Report uucp-keyadd instances still requiring manual decoy-test + enable
+  ansible.builtin.debug:
+    msg: >-
+      uucp-keyadd@.service is installed but NOT enabled for any of
+      {{ uucp_keyadd_users | join(', ') }} on {{ uucp_nodename }}.
+      Decoy-test each instance by hand, then
+      'systemctl enable --now uucp-keyadd@<user>' once proven.
+  tags: [uucp, keyadd]
+
+- name: Flush handlers so stunnel is reloaded before validation
+  ansible.builtin.meta: flush_handlers
+  tags: [uucp]
+
+# Runs uuchk as the uucp user via su, not via ansible's become_user, and not
+# as root. Two reasons:
+#
+#   - It is the stronger check. Root can read anything, so validating as root
+#     would not notice that uucp itself cannot read its own 0600 call and
+#     passwd files. As uucp, a wrong owner or mode shows up as "Can not read
+#     call out file" instead of passing silently.
+#   - become_user needs the acl package to hand the temp module file to an
+#     unprivileged user, which is not installed everywhere, and su carries
+#     over to FreeBSD where ansible become is more trouble.
+#
+# -s /bin/sh is required: uucp's shell is nologin. uuchk prints passwords, so
+# they are masked here rather than hiding the task behind no_log, which would
+# make any failure undiagnosable.
+- name: Validate UUCP configuration as the uucp user
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      su -s /bin/sh uucp -c {{ (uucp_prefix ~ '/sbin/uuchk') | quote }}
+      | sed -E 's/(Password )[^ ]+/\1********/'
+    executable: /bin/bash
+  register: uucp_uuchk
+  changed_when: false
+  failed_when: >-
+    uucp_uuchk.rc != 0
+    or 'ERROR' in uucp_uuchk.stdout
+    or 'Can not read' in uucp_uuchk.stdout
+  tags: [uucp, verify]
+
+- name: Report validated systems
+  ansible.builtin.debug:
+    msg: >-
+      {{ uucp_nodename }}: {{ uucp_uuchk.stdout_lines
+         | select('match', '^System: ') | list | join(', ') }}
+      {{ '(callable)' if uucp_callable else '(outbound only)' }}
+  tags: [uucp, verify]

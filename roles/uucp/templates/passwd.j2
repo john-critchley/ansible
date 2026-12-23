@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+# Inbound credentials, one line per peer that may call us: <login> <password>
+# Mode 0600 uucp:uucp. Passwords come from secrets.yml.
+{% for raw_peer in uucp_peers %}
+{% set peer = raw_peer.name if raw_peer is mapping else raw_peer %}
+U{{ peer }} {{ lookup('vars', 'uucp_pw_' ~ peer ~ '_to_' ~ uucp_nodename) }}
+{% endfor %}
+{% for extra in uucp_extra_call_peers | default([]) %}
+U{{ extra }} {{ lookup('vars', 'uucp_pw_' ~ extra ~ '_to_' ~ uucp_nodename) }}
+{% endfor %}

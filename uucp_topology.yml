@@ -1,0 +1,89 @@
+---
+# The UUCP mesh. One place describing who links to whom and who can be called.
+#
+# callable: false means peers cannot open a connection to this host, so it has
+# no stunnel server section and no enabled uucico.socket. It still exchanges
+# work in both directions: UUCP turns the connection around mid-session, so
+# anything queued for it arrives when it calls out. That is the normal polling
+# model and needs no inbound reachability.
+#
+# client_cert/key/cafile are only needed where the host's stunnel globals are
+# its *server* identity, so a client section must override them. Hosts whose
+# globals are already a client identity (pomelo) leave these unset and inherit.
+# Everything is signed by the one self-signed "John Critchley" CA.
+#
+# A peers: entry is normally just a hostname string, looked up in this same
+# dict for callable/region/etc. For a relationship that doesn't fit the
+# simple shared-topology model (asymmetric callable-ness, a non-stunnel port,
+# a host not otherwise managed by this playbook), use an inline override
+# dict instead: {name: <peer>, callable: true/false, note: "...", chat: "..."}.
+# Fields in the override take precedence over a top-level entry of the same
+# name; a peer name with NO top-level entry at all (e.g. macmini) is fine --
+# it just defaults to not-callable with a generic note.
+uucp_topology:
+  pomelo:
+    callable: false
+    note: behind home NAT
+    # radagast is a FreeBSD VM running ON pomelo itself, reached over a local
+    # virtual serial device, not stunnel/TCP -- doesn't fit the generic peer
+    # model at all, so it is deliberately NOT in this peers list (that would
+    # emit a second, conflicting "system radagast" stanza). Its real serial
+    # sys/port stanzas are injected verbatim via uucp_extra_sys_raw/
+    # uucp_extra_port_raw below, preserving exactly what was already
+    # hand-deployed and working.
+    peers:
+      - kelp
+      - bacon
+    # radagast is callable from pomelo but modelled outside the generic
+    # peers loop (see above) -- this is just enough to get its call.j2/
+    # passwd.j2 credential lines emitted using the same
+    # uucp_pw_<caller>_to_<callee> convention as everything else.
+    uucp_extra_call_peers: [radagast]
+    # Preserves the hand-deployed radagast stanzas exactly (found live
+    # 2026-12-05 when adding bacon; these predate this topology model and
+    # are NOT expressible in the generic peers loop -- a full-file template
+    # re-run without this would have silently deleted them).
+    uucp_extra_sys_raw: |
+      system radagast
+      command-path /usr/sbin /usr/bin /bin /usr/local/bin /usr/local/lib/jex
+      time any
+      port to-radagast
+      chat "" \n\n\n ogin: \L word: \P
+      call-login *
+      call-password *
+      called-login Uradagast
+      commands rmail uucp-keyadd job-dispatch
+    uucp_extra_port_raw: |
+      port to-radagast
+      type direct
+      device /run/radagast-tty
+      speed 115200
+
+  kelp:
+    callable: true
+    region: eu-central-1
+    fqdn: kelp.critchley.biz
+    peers:
+      - pomelo
+      - bacon
+      # Physical 2009 Mac mini -- not an ansible-managed uucp.yml target at
+      # all (no top-level entry), polls kelp but is never dialled out to.
+      - macmini
+      # kelp cannot call radagast directly (unlike pomelo, which reaches it
+      # over a local serial device) -- it only collects replies when
+      # radagast calls in.
+      - {name: radagast, callable: false, note: "kelp has no direct path to radagast; only inbound polls are collected"}
+    client_cert: /etc/stunnel/kelp-client-cert.pem
+    client_key: /etc/stunnel/kelp-client-key.pem
+    client_cafile: /etc/stunnel/kelp-client-CA.pem
+
+  bacon:
+    callable: true
+    region: eu-central-1
+    fqdn: bacon.critchley.biz
+    peers: [pomelo, kelp, macmini]
+    client_cert: /etc/stunnel/bacon-client-cert.pem
+    client_key: /etc/stunnel/bacon-client-key.pem
+    client_cafile: /etc/stunnel/bacon-client-CA.pem
+    # Bacon runs Exim; other hosts leave this unset.
+    exim_queue_interval: 5m

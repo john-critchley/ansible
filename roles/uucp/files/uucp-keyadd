@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Fixed uuxqt-invoked command for uucp/key-distribution. Runs as the uucp
+user. Does nothing but relay stdin to the correct per-target-user socket --
+all real logic (signature verification, validation, the authorized_keys
+write) lives in uucp-keyadd-daemon, never here. This file must stay tiny:
+it is the one thing /etc/uucp/sys's `commands` directive allows any UUCP
+peer to invoke.
+"""
+import json
+import re
+import socket
+import struct
+import sys
+
+MAX_FRAME = 64 * 1024
+USER_RE = re.compile(r"^[a-z_][a-z0-9_-]*$")
+
+
+def send_frame(conn, data):
+    conn.sendall(struct.pack(">I", len(data)) + data)
+
+
+def recv_frame(conn):
+    header = conn.recv(4)
+    if len(header) != 4:
+        raise ValueError("short frame header")
+    (length,) = struct.unpack(">I", header)
+    data = b""
+    while len(data) < length:
+        chunk = conn.recv(length - len(data))
+        if not chunk:
+            raise ValueError("connection closed mid-frame")
+        data += chunk
+    return data
+
+
+def main():
+    raw = sys.stdin.buffer.read(MAX_FRAME + 1)
+    if len(raw) > MAX_FRAME:
+        sys.stderr.write("uucp-keyadd: payload too large\n")
+        return 1
+
+    try:
+        envelope = json.loads(raw.decode("utf-8"))
+    except Exception as e:
+        sys.stderr.write(f"uucp-keyadd: not valid JSON: {e}\n")
+        return 1
+
+    target_user = envelope.get("target_user", "")
+    if not USER_RE.match(target_user):
+        sys.stderr.write("uucp-keyadd: invalid target_user\n")
+        return 1
+
+    sock_path = f"/run/uucp-keyadd/{target_user}.sock"
+    try:
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.connect(sock_path)
+    except OSError as e:
+        sys.stderr.write(f"uucp-keyadd: no daemon for user '{target_user}': {e}\n")
+        return 1
+
+    try:
+        send_frame(conn, raw)
+        response_raw = recv_frame(conn)
+    finally:
+        conn.close()
+
+    response = json.loads(response_raw.decode("utf-8"))
+    sys.stdout.write(response.get("detail", "") + "\n")
+    return 0 if response.get("status") == "ok" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

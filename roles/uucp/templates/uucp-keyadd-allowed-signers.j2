@@ -1,0 +1,5 @@
+# {{ ansible_managed }}
+# Principals trusted to sign uucp-keyadd envelopes. See uucp/key-distribution.
+{% for signer in uucp_keyadd_signers %}
+{{ signer.principal }} {{ signer.pubkey }}
+{% endfor %}

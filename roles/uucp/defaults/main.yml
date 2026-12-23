@@ -1,0 +1,73 @@
+---
+# Taylor UUCP over stunnel-terminated TLS.
+#
+# uucico never speaks to the network. It binds loopback only; stunnel
+# terminates TLS, verifies the peer certificate against the shared CA, and
+# forwards to it. The UUCP password is a second factor inside an already
+# authenticated tunnel.
+
+uucp_version: "1.07"
+uucp_src_url: "https://ftp.gnu.org/gnu/uucp/uucp-{{ uucp_version }}.tar.gz"
+uucp_src_sha256: "060c15bfba6cfd1171ad81f782789032113e199a5aded8f8e0c1c5bd1385b62c"
+uucp_build_dir: /usr/local/src
+uucp_prefix: /usr/local
+uucp_configdir: /etc/uucp
+
+# Taylor UUCP 1.07 is C89 from 2003. gcc 14 (Debian 13) defaults to C23 and
+# makes implicit declarations errors, so it will not build without these.
+uucp_cflags: >-
+  -O2 -std=gnu89 -fcommon -Wno-implicit-function-declaration
+  -Wno-int-conversion -Wno-return-mismatch
+
+uucp_spool: /var/spool/uucp
+uucp_pubdir: /var/spool/uucppublic
+# Lock directory is compiled into policy.h and cannot be set from the config
+# file. This is the upstream default; all hosts are built the same way so they
+# agree. Changing it means rebuilding everywhere.
+uucp_lockdir: /usr/spool/uucp
+
+# Port scheme, uniform on every host so a number means the same thing anywhere.
+uucp_tls_port: 10540          # public, stunnel
+uucp_local_port: 540          # loopback, socket-activated uucico
+uucp_peer_ports:              # loopback end of the outbound tunnel per destination
+  pomelo: 5410
+  kelp: 5412
+  bacon: 5413
+
+uucp_nodename: "{{ inventory_hostname }}"
+uucp_stunnel_conf: /etc/stunnel/stunnel.conf
+uucp_stunnel_checkhost: "John Critchley"
+
+# Filled in by the playbook from uucp_topology.
+uucp_callable: false           # false when the host cannot receive calls (NAT)
+uucp_peers: []
+
+# Per-section client identity. Empty means inherit the stunnel globals.
+uucp_client_cert: ""
+uucp_client_key: ""
+uucp_client_cafile: ""
+
+# uucp/key-distribution: delivers signed SSH public keys to a target
+# account's authorized_keys over this mesh. See that note for the full
+# design. Gate is ssh-keygen -Y verify against this signer list, not the
+# UUCP commands allow-list (which only decides whether uucp-keyadd runs at
+# all, never what it's allowed to do once it does).
+# One principal per host, named "<hostname>-ordinary-signer" -- each host
+# signs its own deliveries with its own key, so a compromised host can only
+# forge envelopes under its own principal, never another host's. Extend
+# this list as each additional host generates its own signing keypair; see
+# uucp/key-distribution.
+uucp_keyadd_signers:
+  - principal: pomelo-ordinary-signer
+    pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMT9g3fABi3Z7AnB3M68kSN4GsjH52/+8jK+uscDXpil uucp-payload-signing"
+  - principal: kelp-ordinary-signer
+    pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC6Qgu+ao3U25BZky2RTr0UZJS1FdYjWrs8EhGRgdgab uucp-payload-signing"
+  - principal: radagast-ordinary-signer
+    pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN1VBd8An86/Ou00hsyHS+MLNqj+6dlrWFrjcN7RG98J uucp-payload-signing"
+
+# One systemd uucp-keyadd@<user> instance per entry, each running strictly
+# as that account -- no instance can ever touch another account's files.
+# Extend this list (e.g. add root once a higher-trust signer principal
+# exists) deliberately, never by default.
+uucp_keyadd_users:
+  - john

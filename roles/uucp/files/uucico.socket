@@ -1,0 +1,13 @@
+[Unit]
+Description=Taylor UUCP inbound socket (loopback only)
+Documentation=note:uucp/setup-status
+
+[Socket]
+# Loopback only. The network-facing end is the stunnel [uucp] section on
+# 10540, which terminates TLS and forwards here. Taylor UUCP has no
+# bind-address option, so binding is done here rather than with uucico -p.
+ListenStream=127.0.0.1:540
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

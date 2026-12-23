@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Per-user daemon for uucp/key-distribution. Runs as the target account
+(systemd template unit uucp-keyadd@.service, User=%i). Listens on a Unix
+socket, accepts a signed key-add request, verifies it, and appends to this
+account's own ~/.ssh/authorized_keys. Never runs with any other account's
+privilege -- that is the whole point of the per-user design.
+"""
+import datetime
+import json
+import os
+import pwd
+import re
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+
+ALLOWED_SIGNERS = "/etc/uucp-keyadd/allowed_signers"
+NAMESPACE = "uucp-keyadd"
+MAX_FRAME = 64 * 1024
+
+KEY_TYPE_RE = re.compile(
+    r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|"
+    r"ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com|"
+    r"sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/=]+(?:\s+\S.*)?$"
+)
+
+
+def recv_frame(conn):
+    header = conn.recv(4)
+    if len(header) != 4:
+        raise ValueError("short frame header")
+    (length,) = struct.unpack(">I", header)
+    if length > MAX_FRAME:
+        raise ValueError("frame too large")
+    data = b""
+    while len(data) < length:
+        chunk = conn.recv(length - len(data))
+        if not chunk:
+            raise ValueError("connection closed mid-frame")
+        data += chunk
+    return data
+
+
+def send_frame(conn, obj):
+    data = json.dumps(obj).encode("utf-8")
+    conn.sendall(struct.pack(">I", len(data)) + data)
+
+
+def verify_signature(pubkey_text, signature_text, principal):
+    with tempfile.TemporaryDirectory() as d:
+        pub_path = os.path.join(d, "payload.pub")
+        sig_path = os.path.join(d, "payload.sig")
+        with open(pub_path, "w") as f:
+            f.write(pubkey_text)
+        with open(sig_path, "w") as f:
+            f.write(signature_text)
+        result = subprocess.run(
+            [
+                "ssh-keygen", "-Y", "verify",
+                "-f", ALLOWED_SIGNERS,
+                "-I", principal,
+                "-n", NAMESPACE,
+                "-s", sig_path,
+            ],
+            stdin=open(pub_path, "rb"),
+            capture_output=True,
+        )
+        return result.returncode == 0, result.stderr.decode("utf-8", "replace")
+
+
+def validate_single_key_line(line):
+    line = line.strip()
+    if "\n" in line or "\r" in line:
+        return False
+    if not KEY_TYPE_RE.match(line):
+        return False
+    return True
+
+
+def key_blob(line):
+    # Second whitespace-separated field is the base64 key material --
+    # used for dedupe, not the comment, which is caller-controlled.
+    parts = line.split()
+    return parts[1] if len(parts) > 1 else None
+
+
+def handle_request(envelope, expected_user):
+    target_user = envelope.get("target_user")
+    principal = envelope.get("principal")
+    pubkey = envelope.get("pubkey", "")
+    signature = envelope.get("signature", "")
+
+    if target_user != expected_user:
+        return {"status": "error", "detail": "target_user does not match this daemon instance"}
+
+    if not principal or not pubkey or not signature:
+        return {"status": "error", "detail": "envelope missing required field"}
+
+    ok, detail = verify_signature(pubkey, signature, principal)
+    if not ok:
+        return {"status": "error", "detail": "signature verification failed: " + detail.strip()}
+
+    pubkey_line = pubkey.strip()
+    if not validate_single_key_line(pubkey_line):
+        return {"status": "error", "detail": "payload is not a single well-formed authorized_keys line"}
+
+    home = pwd.getpwnam(expected_user).pw_dir
+    ssh_dir = os.path.join(home, ".ssh")
+    auth_keys = os.path.join(ssh_dir, "authorized_keys")
+    # Permanent safety override, not a temporary hack: when deploying this
+    # daemon to a new account/host for the first time, point it at a decoy
+    # file via a systemd drop-in (Environment=UUCP_KEYADD_TEST_TARGET=...)
+    # and prove the full pipeline end-to-end before ever removing the
+    # override and letting it touch the real authorized_keys.
+    override = os.environ.get("UUCP_KEYADD_TEST_TARGET")
+    if override:
+        auth_keys = override
+        ssh_dir = os.path.dirname(override)
+    os.makedirs(ssh_dir, mode=0o700, exist_ok=True)
+
+    existing_lines = []
+    if os.path.exists(auth_keys):
+        with open(auth_keys) as f:
+            existing_lines = [l.rstrip("\n") for l in f if l.strip()]
+
+    new_blob = key_blob(pubkey_line)
+    for existing in existing_lines:
+        if key_blob(existing) == new_blob:
+            log(expected_user, principal, new_blob, "duplicate, no-op")
+            return {"status": "ok", "detail": "key already present, no change made"}
+
+    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
+
+    if os.path.exists(auth_keys):
+        backup_path = auth_keys + ".bak-" + timestamp
+        with open(auth_keys, "rb") as src, open(backup_path, "wb") as dst:
+            dst.write(src.read())
+        os.chmod(backup_path, 0o600)
+
+    commented_line = pubkey_line.split()[0] + " " + new_blob + \
+        f" # added via uucp from principal={principal} at {timestamp}"
+
+    fd, tmp_path = tempfile.mkstemp(dir=ssh_dir, prefix="authorized_keys.tmp-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            for existing in existing_lines:
+                f.write(existing + "\n")
+            f.write(commented_line + "\n")
+        os.chmod(tmp_path, 0o600)
+        os.rename(tmp_path, auth_keys)
+    except Exception:
+        os.unlink(tmp_path)
+        raise
+
+    log(expected_user, principal, new_blob, "appended")
+    return {"status": "ok", "detail": "key appended"}
+
+
+def log(user, principal, blob, result):
+    line = "{} user={} principal={} key={}... result={}\n".format(
+        datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        user, principal, (blob or "")[:16], result,
+    )
+    log_path = os.path.join(pwd.getpwnam(user).pw_dir, ".uucp-keyadd.log")
+    with open(log_path, "a") as f:
+        f.write(line)
+
+
+def main():
+    # Identity MUST come from the systemd instance name (%i), passed as
+    # argv[1] -- never from getpwuid(os.getuid()). On dual-uid hosts (kelp,
+    # gravlax: uid 1000 is shared between accounts "admin" and "john",
+    # with "admin" listed first in /etc/passwd), getpwuid() resolves to
+    # whichever name happens to be first for that uid, not the account
+    # this instance was actually started for. Confirmed empirically
+    # 2026-11-01: a uucp-keyadd@john instance on kelp/gravlax registered
+    # itself as admin.sock, which would have silently broken every
+    # per-user guarantee the design depends on.
+    if len(sys.argv) < 2:
+        print("FATAL: expected the target username as argv[1] (systemd passes %i)", file=sys.stderr)
+        sys.exit(1)
+    expected_user = sys.argv[1]
+    # Verify the CLAIMED name's uid matches our actual uid -- not the
+    # reverse (getpwuid(os.getuid()).pw_name == expected_user), which
+    # would always fail here: on a shared uid, getpwuid returns whichever
+    # name is listed FIRST for that uid (e.g. "admin"), never necessarily
+    # the one this instance was started for. getpwnam(claimed).pw_uid is
+    # the direction that's actually safe under a shared uid.
+    try:
+        claimed_uid = pwd.getpwnam(expected_user).pw_uid
+    except KeyError:
+        print(f"FATAL: no such user '{expected_user}'", file=sys.stderr)
+        sys.exit(1)
+    if claimed_uid != os.getuid():
+        print(f"FATAL: argv[1] claims '{expected_user}' (uid {claimed_uid}) but this process "
+              f"is running as uid {os.getuid()} -- refusing to start under a mismatched identity",
+              file=sys.stderr)
+        sys.exit(1)
+    sock_path = f"/run/uucp-keyadd/{expected_user}.sock"
+    if not os.path.isdir("/run/uucp-keyadd"):
+        print("FATAL: /run/uucp-keyadd does not exist (expected to be created by tmpfiles.d, mode 1777, before this daemon starts)", file=sys.stderr)
+        sys.exit(1)
+    if os.path.exists(sock_path):
+        os.unlink(sock_path)
+
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(sock_path)
+    os.chmod(sock_path, 0o666)  # trust boundary is the signature, not socket perms
+    server.listen(8)
+
+    print(f"uucp-keyadd daemon listening on {sock_path} for user {expected_user}", flush=True)
+
+    while True:
+        conn, _ = server.accept()
+        try:
+            frame = recv_frame(conn)
+            envelope = json.loads(frame.decode("utf-8"))
+            response = handle_request(envelope, expected_user)
+            send_frame(conn, response)
+        except Exception as e:
+            try:
+                send_frame(conn, {"status": "error", "detail": str(e)})
+            except Exception:
+                pass
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    main()
