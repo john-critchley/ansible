@@ -1,0 +1,5 @@
+---
+# kelp runs both SOCKS5 proxies: microsocks (default everywhere) and Dante
+# sockd (BIND/UDP-associate capable, needed for the Radagast VNC-via-Dante
+# tunnel — see setup_kelp_vnc_tunnels.yml and infrastructure/kelp-dante-socks5).
+enable_dante: true
