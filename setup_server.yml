@@ -735,14 +735,6 @@
 
     # ── Open HTTP/HTTPS ports before certbot can run ─────────────────────────
 
-    - name: Get controller external IP via DNS
-      command: python3 -c "import socket; print(socket.gethostbyname('home.critchley.biz'))"
-      register: controller_ip_result
-      delegate_to: localhost
-      become: no
-      changed_when: false
-      tags: [apache, certs, ports, stunnel, gdata, mcp, socks_microsocks, socks_dante]
-
     - name: Get instance ID from /etc/hosts
       command: >
         awk '/[ \t]{{ inventory_hostname }}[ \t]/{print $NF}' /etc/hosts
@@ -826,99 +818,120 @@
       notify: Restart apache
       tags: apache
 
-    # ── Open stunnel ports in AWS security group (controller IP only) ─────────
+    # ── Open stunnel ports in AWS security group (world-reachable) ────────────
+    # These ports are NOT IP-restricted. Security is mutual TLS (stunnel's
+    # verify = 2, the shared CA, and checkHost), not source IP — IP-restricting
+    # a dynamic home connection is fragile by construction and was a reversion
+    # when it was added (see ansible/todo, 2026-12-23): it broke every time
+    # pomelo's home IP changed, most recently while John was at a different
+    # physical location entirely (not a "pomelo rebooted" case at all), and
+    # the home.critchley.biz DDNS record meant to track it was itself stale
+    # (separate bug, see the setdns entry below). Do not reintroduce a /32
+    # restriction here.
 
-    - name: Open stunnel port to controller IP only
+    - name: Open stunnel port to the world
       command: >
         {{ aws_open_port_path }}
         {{ instance_id_result.stdout | trim }}
         {{ stunnel_port }}
-        {{ controller_ip_result.stdout | trim }}/32
+        any
         --region {{ region }}
       delegate_to: localhost
       become: no
       when: enable_microsocks | default(true)
       tags: [stunnel, socks_microsocks, ports]
 
-    - name: Open Dante stunnel port to controller IP only
+    - name: Open Dante stunnel port to the world
       command: >
         {{ aws_open_port_path }}
         {{ instance_id_result.stdout | trim }}
         {{ dante_stunnel_port }}
-        {{ controller_ip_result.stdout | trim }}/32
+        any
         --region {{ region }}
       delegate_to: localhost
       become: no
       when: enable_dante | default(false)
       tags: [socks_dante, ports]
 
-    - name: Open notes stunnel port to controller IP only
+    - name: Open notes stunnel port to the world
       command: >
         {{ aws_open_port_path }}
         {{ instance_id_result.stdout | trim }}
         {{ notes_stunnel_port }}
-        {{ controller_ip_result.stdout | trim }}/32
+        any
         --region {{ region }}
       delegate_to: localhost
       become: no
       when: inventory_hostname == 'bacon'
       tags: [gdata, ports]
 
-    - name: Open notes MCP stunnel port to controller IP only
+    - name: Open notes MCP stunnel port to the world
       command: >
         {{ aws_open_port_path }}
         {{ instance_id_result.stdout | trim }}
         {{ notes_mcp_stunnel_port }}
-        {{ controller_ip_result.stdout | trim }}/32
+        any
         --region {{ region }}
       delegate_to: localhost
       become: no
       when: inventory_hostname == 'bacon'
       tags: [mcp, ports]
 
-    - name: Open private notes stunnel port to controller IP only
+    - name: Open private notes stunnel port to the world
       command: >
         {{ aws_open_port_path }}
         {{ instance_id_result.stdout | trim }}
         {{ notes_stunnel_port_private }}
-        {{ controller_ip_result.stdout | trim }}/32
+        any
         --region {{ region }}
       delegate_to: localhost
       become: no
       tags: [private, ports]
 
-    - name: Open private notes MCP stunnel port to controller IP only
+    - name: Open private notes MCP stunnel port to the world
       command: >
         {{ aws_open_port_path }}
         {{ instance_id_result.stdout | trim }}
         {{ notes_mcp_stunnel_port_private }}
-        {{ controller_ip_result.stdout | trim }}/32
+        any
         --region {{ region }}
       delegate_to: localhost
       become: no
       tags: [private, ports]
 
-    - name: Open misc notes stunnel port to controller IP only
+    - name: Open misc notes stunnel port to the world
       command: >
         {{ aws_open_port_path }}
         {{ instance_id_result.stdout | trim }}
         {{ notes_stunnel_port_misc }}
-        {{ controller_ip_result.stdout | trim }}/32
+        any
         --region {{ region }}
       delegate_to: localhost
       become: no
       tags: [misc, ports]
 
-    - name: Open misc notes MCP stunnel port to controller IP only
+    - name: Open misc notes MCP stunnel port to the world
       command: >
         {{ aws_open_port_path }}
         {{ instance_id_result.stdout | trim }}
         {{ notes_mcp_stunnel_port_misc }}
-        {{ controller_ip_result.stdout | trim }}/32
+        any
         --region {{ region }}
       delegate_to: localhost
       become: no
       tags: [misc, ports]
+
+    - name: Open PostgreSQL stunnel port to the world
+      command: >
+        {{ aws_open_port_path }}
+        {{ instance_id_result.stdout | trim }}
+        15432
+        any
+        --region {{ region }}
+      delegate_to: localhost
+      become: no
+      when: inventory_hostname == 'bacon'
+      tags: [gdata, ports]
 
     # ── patched at (with -e/--cmd support) ───────────────────────────────────
     # The patched binary replaces the client only; it still needs the package's
