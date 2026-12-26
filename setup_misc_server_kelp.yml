@@ -1,0 +1,100 @@
+---
+# Stripped-down Misc MCP server on kelp: version + jex tools only.
+# Docs: Notes misc-server/kelp.
+# Secrets are NOT managed here: /etc/gdata_oauth_misc.env and
+# /etc/apache2/.htpasswd-webdav must already exist (copied from bacon).
+# The kelp.critchley.biz certificate is managed by certbot.
+# Run on kelp:  ansible-playbook -i localhost, -c local setup_misc_server_kelp.yml
+- name: Stripped-down Misc MCP server
+  hosts: all
+  become: true
+  vars:
+    misc_src: /home/john/py/gdata-server
+    misc_venv: /home/john/py/misc-venv
+    misc_branch: kelp-misc
+  tasks:
+    - name: Secrets are present
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: secret_files
+      failed_when: not secret_files.stat.exists
+      loop:
+        - /etc/gdata_oauth_misc.env
+        - /etc/apache2/.htpasswd-webdav
+
+    - name: Packages
+      ansible.builtin.apt:
+        name: [git, python3-venv, apache2]
+        state: present
+
+    - name: Server source
+      become_user: john
+      ansible.builtin.git:
+        repo: https://github.com/john-critchley/gdata-server
+        dest: "{{ misc_src }}"
+        version: "{{ misc_branch }}"
+      notify: Restart misc
+
+    - name: Virtualenv (mcp pinned to the version bacon is tested with)
+      become_user: john
+      ansible.builtin.pip:
+        virtualenv: "{{ misc_venv }}"
+        virtualenv_command: /usr/bin/python3 -m venv
+        name: ["mcp==1.27.0", fastapi, uvicorn, python-multipart, httpx]
+      notify: Restart misc
+
+    - name: systemd unit
+      ansible.builtin.copy:
+        src: files/misc-kelp/misc-mcp-server.service
+        dest: /etc/systemd/system/misc-mcp-server.service
+        mode: "0644"
+      notify: Restart misc
+
+    - name: Apache modules
+      community.general.apache2_module:
+        name: "{{ item }}"
+        state: present
+      loop: [ssl, proxy, proxy_http, auth_basic]
+      notify: Restart apache
+
+    - name: Empty document root
+      ansible.builtin.file:
+        path: /var/www/kelp-empty
+        state: directory
+        mode: "0755"
+
+    - name: HTTPS site
+      ansible.builtin.copy:
+        src: files/misc-kelp/kelp.critchley.biz-ssl.conf
+        dest: /etc/apache2/sites-available/kelp.critchley.biz-ssl.conf
+        mode: "0644"
+      notify: Restart apache
+
+    - name: Enable HTTPS site
+      ansible.builtin.file:
+        src: ../sites-available/kelp.critchley.biz-ssl.conf
+        dest: /etc/apache2/sites-enabled/kelp.critchley.biz-ssl.conf
+        state: link
+      notify: Restart apache
+
+    - name: Apache config test
+      ansible.builtin.command: /usr/sbin/apache2ctl configtest
+      changed_when: false
+
+    - name: Service enabled and running
+      ansible.builtin.systemd:
+        name: misc-mcp-server
+        daemon_reload: true
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Restart misc
+      ansible.builtin.systemd:
+        name: misc-mcp-server
+        daemon_reload: true
+        state: restarted
+    - name: Restart apache
+      ansible.builtin.systemd:
+        name: apache2
+        state: restarted

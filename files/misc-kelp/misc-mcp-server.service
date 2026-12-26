@@ -1,0 +1,20 @@
+[Unit]
+Description=misc MCP server (stripped down: version + jex)
+After=network.target
+
+[Service]
+Type=simple
+User=john
+WorkingDirectory=/home/john/py/gdata-server
+EnvironmentFile=/etc/gdata_oauth_misc.env
+Environment=HOME=/home/john
+Environment=MISC_BUILTINS=version
+Environment=MISC_PLUGINS=jex_tools.py
+Environment=GDATA_STORE_NAME=misc-kelp
+UMask=0077
+ExecStart=/home/john/py/misc-venv/bin/python /home/john/py/gdata-server/misc_mcp_server.py \
+  --name misc-kelp --rest-port 8220 --mcp-port 8223
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
