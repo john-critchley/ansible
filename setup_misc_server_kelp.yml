@@ -43,6 +43,19 @@
         name: ["mcp==1.27.0", fastapi, uvicorn, python-multipart, httpx]
       notify: Restart misc
 
+    # Turns on the 6-digit code at authorisation.  Enrol once, straight after the
+    # first run, at https://kelp.critchley.biz/misc/oauth/authorize/enrol
+    # To enrol again: delete the key file and its .enrolled marker, rerun.
+    - name: TOTP key (generated here, never copied anywhere)
+      become_user: john
+      ansible.builtin.shell: >
+        umask 077 && /usr/bin/python3 -c
+        'import base64,os; print(base64.b32encode(os.urandom(20)).decode())'
+        > /home/john/.oauth_totp_misc
+      args:
+        creates: /home/john/.oauth_totp_misc
+      notify: Restart misc
+
     - name: systemd unit
       ansible.builtin.copy:
         src: files/misc-kelp/misc-mcp-server.service
